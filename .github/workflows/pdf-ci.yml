@@ -35,20 +35,20 @@ jobs:
         run: |
           mamba install -y cvxopt pandas slycot
 
-      - name: Install LaTeX tools
+      - name: Install LaTeX and SVG tools
         run: |
           sudo apt-get update
           sudo apt-get install -y \
             latexmk \
-            texlive-latex-recommended \
-            texlive-latex-extra \
+            librsvg2-bin \
+            poppler-utils \
             texlive-fonts-recommended \
+            texlive-latex-extra \
+            texlive-latex-recommended \
             texlive-pictures \
-            texlive-plain-generic \
-            texlive-xetex \
-            poppler-utils
+            texlive-plain-generic
 
-      - name: Generate letter-size LaTeX sources
+      - name: Generate and prepare LaTeX sources
         shell: bash -l {0}
         working-directory: doc
         run: |
@@ -56,30 +56,46 @@ jobs:
             -D latex_elements.papersize=letterpaper \
             . _build/latex
 
-          tex="_build/latex/python-control.tex"
-          test -s "$tex"
-
           python3 - <<'PY'
           from pathlib import Path
+          import subprocess
 
-          tex = Path("_build/latex/python-control.tex")
-          source = tex.read_text()
+          latex_dir = Path("_build/latex")
+          svg_files = list(latex_dir.rglob("*.svg"))
+          if not svg_files:
+              raise RuntimeError("Sphinx generated no SVG files to convert")
 
-          if "letterpaper" not in source:
-              raise RuntimeError("Sphinx did not generate a letterpaper document")
+          for svg in svg_files:
+              pdf = svg.with_suffix(".pdf")
+              subprocess.run(
+                  ["rsvg-convert", "--format=pdf", "--output", str(pdf), str(svg)],
+                  check=True,
+              )
 
-          preamble = r"""
-          \usepackage{enumitem}
-          \setlistdepth{20}
-          """
+          tex_files = list(latex_dir.rglob("*.tex"))
+          replacements = 0
+          for tex in tex_files:
+              source = tex.read_text()
+              source, count = source.replace(".svg}", ".pdf}"), source.count(".svg}")
+              if count:
+                  tex.write_text(source)
+                  replacements += count
 
+          if not replacements:
+              raise RuntimeError("No SVG references found in generated LaTeX files")
+
+          main_tex = latex_dir / "python-control.tex"
+          if not main_tex.is_file():
+              raise RuntimeError(f"Missing generated LaTeX file: {main_tex}")
+
+          source = main_tex.read_text()
+          preamble = r"\usepackage{enumitem}" + "\n" + r"\setlistdepth{20}" + "\n"
           marker = r"\begin{document}"
           if preamble not in source:
               if marker not in source:
                   raise RuntimeError("Could not locate \\begin{document}")
-              source = source.replace(marker, preamble + "\n" + marker, 1)
-
-          tex.write_text(source)
+              source = source.replace(marker, preamble + marker, 1)
+              main_tex.write_text(source)
           PY
 
       - name: Build PDF
@@ -93,10 +109,9 @@ jobs:
           cp python-control.pdf \
             "$GITHUB_WORKSPACE/artifacts/python-control-letter.pdf"
 
-      - name: Verify letter page size
+      - name: Verify Letter page size
         run: |
           pdf="artifacts/python-control-letter.pdf"
-
           test -s "$pdf"
           pdfinfo "$pdf"
           pdfinfo "$pdf" | grep -Eq "Page size:[[:space:]]*612 x 792 pts"
