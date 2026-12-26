@@ -30,7 +30,7 @@ jobs:
           auto-update-conda: false
           auto-activate-base: false
 
-      - name: Install full dependencies
+      - name: Install dependencies
         shell: bash -l {0}
         run: |
           mamba install -y cvxopt pandas slycot
@@ -48,21 +48,56 @@ jobs:
             texlive-xetex \
             poppler-utils
 
-      - name: Build letter-size PDF
+      - name: Generate letter-size LaTeX sources
         shell: bash -l {0}
         working-directory: doc
         run: |
-          make latexpdf SPHINXOPTS="-D latex_elements.papersize=letterpaper"
+          sphinx-build -b latex \
+            -D latex_elements.papersize=letterpaper \
+            . _build/latex
 
-          pdf="_build/latex/python-control.pdf"
-          test -s "$pdf"
+          tex="_build/latex/python-control.tex"
+          test -s "$tex"
 
+          python3 - <<'PY'
+          from pathlib import Path
+
+          tex = Path("_build/latex/python-control.tex")
+          source = tex.read_text()
+
+          if "letterpaper" not in source:
+              raise RuntimeError("Sphinx did not generate a letterpaper document")
+
+          preamble = r"""
+          \usepackage{enumitem}
+          \setlistdepth{20}
+          """
+
+          marker = r"\begin{document}"
+          if preamble not in source:
+              if marker not in source:
+                  raise RuntimeError("Could not locate \\begin{document}")
+              source = source.replace(marker, preamble + "\n" + marker, 1)
+
+          tex.write_text(source)
+          PY
+
+      - name: Build PDF
+        working-directory: doc/_build/latex
+        run: |
+          latexmk -pdf -interaction=nonstopmode -halt-on-error \
+            python-control.tex
+
+          test -s python-control.pdf
           mkdir -p "$GITHUB_WORKSPACE/artifacts"
-          cp "$pdf" "$GITHUB_WORKSPACE/artifacts/python-control-letter.pdf"
+          cp python-control.pdf \
+            "$GITHUB_WORKSPACE/artifacts/python-control-letter.pdf"
 
       - name: Verify letter page size
         run: |
           pdf="artifacts/python-control-letter.pdf"
+
+          test -s "$pdf"
           pdfinfo "$pdf"
           pdfinfo "$pdf" | grep -Eq "Page size:[[:space:]]*612 x 792 pts"
 
@@ -72,4 +107,3 @@ jobs:
           name: python-control-letter-size-pdf
           path: artifacts/python-control-letter.pdf
           if-no-files-found: error
-          
